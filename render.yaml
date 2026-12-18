@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: ultra-fast-downloader
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health

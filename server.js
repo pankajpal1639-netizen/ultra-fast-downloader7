@@ -6,6 +6,7 @@ const path = require("path");
 const dns = require("dns").promises;
 const net = require("net");
 const { pipeline } = require("stream/promises");
+const { Transform } = require("stream");
 
 const app = express();
 app.set("trust proxy", 1);
@@ -42,7 +43,9 @@ function isPrivateIp(ip) {
   }
   if (net.isIPv6(ip)) {
     const s = ip.toLowerCase();
-    return s === "::1" || s === "::" || s.startsWith("fc") || s.startsWith("fd") || s.startsWith("fe80:");
+    if (s.startsWith("::ffff:")) return isPrivateIp(s.slice(7));
+    return s === "::1" || s === "::" || s.startsWith("fc") || s.startsWith("fd") ||
+      s.startsWith("fe80:") || s.startsWith("ff") || s.startsWith("2001:db8:");
   }
   return true;
 }
@@ -60,6 +63,16 @@ async function safeUrl(raw) {
     if (!records.length || records.some(r => isPrivateIp(r.address))) throw new Error("This host resolves to a private or restricted network address.");
   }
   return { url: u.toString(), address: records[0].address };
+}
+function byteLimit(maxBytes) {
+  let seen = 0;
+  return new Transform({
+    transform(chunk, _encoding, callback) {
+      seen += chunk.length;
+      if (seen > maxBytes) return callback(new Error("The source file exceeds the 512 MB demo limit."));
+      callback(null, chunk);
+    }
+  });
 }
 function filenameFrom(url, disposition) {
   const m = disposition && disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
@@ -114,7 +127,7 @@ app.post("/api/download", async (req, res) => {
             if (got.response.data.destroy) got.response.data.destroy();
             throw new Error("The source did not honor byte-range requests.");
           }
-          await pipeline(got.response.data, fs.createWriteStream(part));
+          await pipeline(got.response.data, byteLimit(end - start + 1), fs.createWriteStream(part));
         })());
       }
       await Promise.all(tasks);
@@ -128,7 +141,7 @@ app.post("/api/download", async (req, res) => {
       await new Promise((resolve, reject) => { out.on("error", reject); out.end(resolve); });
     } else {
       const got = await request(url, "GET");
-      await pipeline(got.response.data, fs.createWriteStream(output));
+      await pipeline(got.response.data, byteLimit(512 * 1024 * 1024), fs.createWriteStream(output));
     }
     const stat = fs.statSync(output);
     if (stat.size > 512 * 1024 * 1024) throw new Error("This hosted demo supports files up to 512 MB.");
